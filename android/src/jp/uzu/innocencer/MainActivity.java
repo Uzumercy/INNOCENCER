@@ -40,7 +40,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Innocencer v0.2.0 - native Android touch-panel instrument.
+ * Innocencer v0.2.1 - native Android touch-panel instrument.
  * No WebView / HTML: multi-touch panel, synth and MIDI recording are all native.
  */
 public class MainActivity extends Activity {
@@ -368,6 +368,7 @@ public class MainActivity extends Activity {
         private class Shape {
             float x, y, maxR, rot;
             int type;
+            int ownerId = -1;
             long birth;
         }
 
@@ -440,7 +441,7 @@ public class MainActivity extends Activity {
             synth.noteOn(id, p.note, p.velocity, wave, p.mod);
             recorder.noteOn(p.channel, p.note, p.velocity);
             recorder.modulation(p.channel, p.mod);
-            spawnShapes(x, y, shapeCount, 210f);
+            spawnShapes(x, y, shapeCount, 210f, id);
         }
 
         private void movePointer(int id, float x, float y) {
@@ -459,7 +460,7 @@ public class MainActivity extends Activity {
             if (dx * dx + dy * dy > 42 * 42) {
                 p.lastSpawnX = x;
                 p.lastSpawnY = y;
-                spawnShapes(x, y, 1, 110f);
+                if (aliveShapesFor(id) < shapeCount) spawnShapes(x, y, 1, 110f, id);
             }
         }
 
@@ -468,10 +469,19 @@ public class MainActivity extends Activity {
             if (p == null) return;
             synth.noteOff(id);
             recorder.noteOff(p.channel, p.note);
-            spawnShapes(p.x, p.y, Math.max(1, shapeCount / 2), 150f);
+            spawnShapes(p.x, p.y, Math.max(1, shapeCount / 2), 150f, -1);
         }
 
-        private void spawnShapes(float x, float y, int count, float maxR) {
+        private int aliveShapesFor(int ownerId) {
+            long now = System.currentTimeMillis();
+            int alive = 0;
+            for (Shape s : shapes) {
+                if (s.ownerId == ownerId && now < s.birth + shapeDecayMs) alive++;
+            }
+            return alive;
+        }
+
+        private void spawnShapes(float x, float y, int count, float maxR, int ownerId) {
             long now = System.currentTimeMillis();
             for (int i = 0; i < count; i++) {
                 Shape s = new Shape();
@@ -479,6 +489,7 @@ public class MainActivity extends Activity {
                 s.type = random.nextInt(4);
                 s.maxR = maxR * shapeSize * (0.55f + random.nextFloat() * 0.7f);
                 s.rot = random.nextFloat() * (float) Math.PI * 2f;
+                s.ownerId = ownerId;
                 s.birth = now + i * 80L;
                 shapes.add(s);
             }
@@ -540,11 +551,13 @@ public class MainActivity extends Activity {
             // While a note is held, keep emitting shapes from the finger
             // so they keep expanding across the panel (long-note effect).
             long now = System.currentTimeMillis();
-            long holdInterval = Math.max(120, Math.min(420, shapeDecayMs / 5));
             for (Pointer p : pointers.values()) {
-                if (now - p.lastHoldSpawn >= holdInterval) {
-                    p.lastHoldSpawn = now;
-                    spawnShapes(p.x, p.y, shapeCount, 260f);
+                // COUNT is the number of shapes shown at once per finger.
+                // While held, a shape that finished expanding is replaced
+                // by a new one, so COUNT=1 stays a single expanding shape.
+                int alive = aliveShapesFor(p.id);
+                if (alive < shapeCount) {
+                    spawnShapes(p.x, p.y, shapeCount - alive, 260f, p.id);
                 }
             }
 
