@@ -1,0 +1,7 @@
+*.apk
+*.apk.idsig
+*.keystore
+android/classes/
+android/dex/
+android/app-unsigned.apk
+android/app-aligned.apk
