@@ -40,7 +40,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Innocencer v0.2.1 - native Android touch-panel instrument.
+ * Innocencer v0.3.0 - native Android touch-panel instrument.
  * No WebView / HTML: multi-touch panel, synth and MIDI recording are all native.
  */
 public class MainActivity extends Activity {
@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
                     }
                 });
         // COUNT 1..8
-        addSettingSlider(layout, "COUNT (図形の数)", 1, 8,
+        addSettingSlider(layout, "COUNT (線の数)", 1, 8,
                 panel.shapeCount, "",
                 new SettingChange() {
                     @Override public void onChange(int value) {
@@ -349,7 +349,7 @@ public class MainActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Random random = new Random();
         private final Map<Integer, Pointer> pointers = new HashMap<>();
-        private final List<Shape> shapes = new ArrayList<>();
+        private final List<Motif> motifs = new ArrayList<>();
         private String lastNoteName = "";
         private int nextChannel = 0;
 
@@ -360,16 +360,30 @@ public class MainActivity extends Activity {
 
         private class Pointer {
             int id, note, channel, velocity;
-            float startX, startY, x, y, lastSpawnX, lastSpawnY;
+            float startX, startY, x, y;
             float bend, mod;
-            long lastHoldSpawn;
+            Motif motif;
         }
 
-        private class Shape {
-            float x, y, maxR, rot;
-            int type;
-            int ownerId = -1;
+        // One connected line motif per finger, modeled on the Innocence 3DPV
+        // panel: a horizontal baseline, crossing diagonals, a trapezoid mesh,
+        // parallel stripes, a radial fan and a large arc morph into each
+        // other instead of independent shapes accumulating.
+        private class Motif {
+            static final int HORIZON = 0;
+            static final int LAMBDA = 1;
+            static final int MESH = 2;
+            static final int STRIPES = 3;
+            static final int FAN = 4;
+            static final int ARC = 5;
+            static final int TYPE_COUNT = 6;
+
+            int ownerId;
+            float anchorX, anchorY;
+            int type = HORIZON;
+            int prevType = -1;
             long birth;
+            long releasedAt = 0;
         }
 
         private int stripCount() { return majorScale ? 15 : 25; }
@@ -384,6 +398,7 @@ public class MainActivity extends Activity {
             for (Pointer p : pointers.values()) {
                 synth.noteOff(p.id);
                 recorder.noteOff(p.channel, p.note);
+                releaseMotif(p);
             }
             pointers.clear();
             invalidate();
@@ -430,18 +445,23 @@ public class MainActivity extends Activity {
             p.note = clamp(noteForStrip(strip), 0, 127);
             p.channel = nextChannel;
             nextChannel = (nextChannel + 1) % 8;
-            p.startX = p.x = p.lastSpawnX = x;
-            p.startY = p.y = p.lastSpawnY = y;
+            p.startX = p.x = x;
+            p.startY = p.y = y;
             p.mod = clampF(1f - y / Math.max(1, getHeight()), 0f, 1f);
             p.velocity = clamp((int) (58 + p.mod * 69), 1, 127);
             p.bend = 0f;
-            p.lastHoldSpawn = System.currentTimeMillis();
+            Motif motif = new Motif();
+            motif.ownerId = id;
+            motif.anchorX = x;
+            motif.anchorY = y;
+            motif.birth = System.currentTimeMillis();
+            p.motif = motif;
+            motifs.add(motif);
             pointers.put(id, p);
             lastNoteName = noteName(p.note);
             synth.noteOn(id, p.note, p.velocity, wave, p.mod);
             recorder.noteOn(p.channel, p.note, p.velocity);
             recorder.modulation(p.channel, p.mod);
-            spawnShapes(x, y, shapeCount, 210f, id);
         }
 
         private void movePointer(int id, float x, float y) {
@@ -456,12 +476,6 @@ public class MainActivity extends Activity {
             synth.modulation(id, p.mod);
             recorder.bend(p.channel, p.bend);
             recorder.modulation(p.channel, p.mod);
-            float dx = x - p.lastSpawnX, dy = y - p.lastSpawnY;
-            if (dx * dx + dy * dy > 42 * 42) {
-                p.lastSpawnX = x;
-                p.lastSpawnY = y;
-                if (aliveShapesFor(id) < shapeCount) spawnShapes(x, y, 1, 110f, id);
-            }
         }
 
         private void endPointer(int id) {
@@ -469,32 +483,15 @@ public class MainActivity extends Activity {
             if (p == null) return;
             synth.noteOff(id);
             recorder.noteOff(p.channel, p.note);
-            spawnShapes(p.x, p.y, Math.max(1, shapeCount / 2), 150f, -1);
+            releaseMotif(p);
         }
 
-        private int aliveShapesFor(int ownerId) {
-            long now = System.currentTimeMillis();
-            int alive = 0;
-            for (Shape s : shapes) {
-                if (s.ownerId == ownerId && now < s.birth + shapeDecayMs) alive++;
+        private void releaseMotif(Pointer p) {
+            if (p.motif != null && p.motif.releasedAt == 0) {
+                p.motif.releasedAt = System.currentTimeMillis();
             }
-            return alive;
         }
 
-        private void spawnShapes(float x, float y, int count, float maxR, int ownerId) {
-            long now = System.currentTimeMillis();
-            for (int i = 0; i < count; i++) {
-                Shape s = new Shape();
-                s.x = x; s.y = y;
-                s.type = random.nextInt(4);
-                s.maxR = maxR * shapeSize * (0.55f + random.nextFloat() * 0.7f);
-                s.rot = random.nextFloat() * (float) Math.PI * 2f;
-                s.ownerId = ownerId;
-                s.birth = now + i * 80L;
-                shapes.add(s);
-            }
-            while (shapes.size() > 90 + shapeCount * 25) shapes.remove(0);
-        }
 
         @Override
         protected void onDraw(Canvas canvas) {
@@ -539,6 +536,15 @@ public class MainActivity extends Activity {
                 canvas.drawLine(0, h * 0.62f, w, h * 0.62f, paint);
             }
 
+            // small tick marks along the top edge, as on the reference panel
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.5f);
+            paint.setColor(0xFF2E7D84);
+            for (int i = 0; i <= stripCount(); i++) {
+                float tx = i * stripW;
+                canvas.drawLine(tx, 0, tx, i % 7 == 0 ? 16f : 9f, paint);
+            }
+
             // big faint note name
             if (!lastNoteName.isEmpty()) {
                 paint.setStyle(Paint.Style.FILL);
@@ -548,41 +554,48 @@ public class MainActivity extends Activity {
                 canvas.drawText(lastNoteName, w / 2f, h * 0.58f, paint);
             }
 
-            // While a note is held, keep emitting shapes from the finger
-            // so they keep expanding across the panel (long-note effect).
+            // Line motifs (Innocence 3DPV reference): one connected motif
+            // per finger morphs through baseline / lambda / mesh / stripes /
+            // fan / arc while held, expanding across the panel. It does not
+            // accumulate independent shapes.
             long now = System.currentTimeMillis();
-            for (Pointer p : pointers.values()) {
-                // COUNT is the number of shapes shown at once per finger.
-                // While held, a shape that finished expanding is replaced
-                // by a new one, so COUNT=1 stays a single expanding shape.
-                int alive = aliveShapesFor(p.id);
-                if (alive < shapeCount) {
-                    spawnShapes(p.x, p.y, shapeCount - alive, 260f, p.id);
-                }
-            }
-
-            // geometric shapes
-            Iterator<Shape> it = shapes.iterator();
+            Iterator<Motif> it = motifs.iterator();
             while (it.hasNext()) {
-                Shape s = it.next();
-                float p = (now - s.birth) / (float) shapeDecayMs;
-                if (p < 0) continue;
-                if (p >= 1f) { it.remove(); continue; }
-                float r = 14f + p * s.maxR;
-                int alpha = (int) ((1f - p) * 210);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(shapeThickness);
-                paint.setColor(Color.argb(alpha, 64, 224, 208));
-                drawShape(canvas, s, r, s.rot + p * 0.7f);
+                Motif m = it.next();
+                Pointer owner = pointers.get(m.ownerId);
+                if (owner != null && m.releasedAt == 0) {
+                    m.anchorX += (owner.x - m.anchorX) * 0.35f;
+                    m.anchorY += (owner.y - m.anchorY) * 0.35f;
+                }
+                long age = now - m.birth;
+                int alpha = 225;
+                if (m.releasedAt > 0) {
+                    float fade = (now - m.releasedAt) / (shapeDecayMs * 0.6f);
+                    if (fade >= 1f) { it.remove(); continue; }
+                    alpha = (int) (225 * (1f - fade));
+                } else if (age >= shapeDecayMs) {
+                    m.prevType = m.type;
+                    m.type = (m.type + 1) % Motif.TYPE_COUNT;
+                    m.birth = now;
+                    age = 0;
+                }
+                float progress = Math.min(1f, age / (float) shapeDecayMs);
+                float scale = (0.82f + 0.28f * progress) * shapeSize;
+                float transition = m.prevType >= 0
+                        ? Math.min(1f, age / 280f) : 1f;
+                if (transition < 1f) {
+                    drawMotif(canvas, m, m.prevType,
+                            (int) (alpha * (1f - transition)), scale, progress, w, h);
+                    drawMotif(canvas, m, m.type,
+                            (int) (alpha * transition), scale, progress, w, h);
+                } else {
+                    drawMotif(canvas, m, m.type, alpha, scale, progress, w, h);
+                }
             }
 
             // active pointers
             for (Pointer p : pointers.values()) {
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1.5f);
-                paint.setColor(0x5538D6CC);
-                canvas.drawLine(p.x, 0, p.x, h, paint);
-                canvas.drawLine(0, p.y, w, p.y, paint);
                 paint.setStrokeWidth(3f);
                 paint.setColor(0xFF7FF2E4);
                 canvas.drawCircle(p.x, p.y, 26f, paint);
@@ -590,7 +603,7 @@ public class MainActivity extends Activity {
                 canvas.drawCircle(p.x, p.y, 6f, paint);
             }
 
-            if (!shapes.isEmpty() || !pointers.isEmpty()) {
+            if (!motifs.isEmpty() || !pointers.isEmpty()) {
                 postInvalidateDelayed(16);
             }
         }
@@ -602,37 +615,111 @@ public class MainActivity extends Activity {
             return -1;
         }
 
-        private void drawShape(Canvas canvas, Shape s, float r, float rot) {
-            switch (s.type) {
-                case 0: { // line
-                    float dx = (float) Math.cos(rot) * r;
-                    float dy = (float) Math.sin(rot) * r;
-                    canvas.drawLine(s.x - dx, s.y - dy, s.x + dx, s.y + dy, paint);
-                    break;
-                }
-                case 1: // triangle
-                    drawPolygon(canvas, s.x, s.y, r, 3, rot);
-                    break;
-                case 2: // square
-                    drawPolygon(canvas, s.x, s.y, r, 4, rot);
-                    break;
-                default: // circle
-                    canvas.drawCircle(s.x, s.y, r, paint);
-                    break;
-            }
+        private void motifLine(Canvas canvas, float x1, float y1,
+                               float x2, float y2, int alpha) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(shapeThickness + 6f);
+            paint.setColor(Color.argb(alpha / 6, 110, 242, 214));
+            canvas.drawLine(x1, y1, x2, y2, paint);
+            paint.setStrokeWidth(shapeThickness);
+            paint.setColor(Color.argb(alpha, 120, 242, 214));
+            canvas.drawLine(x1, y1, x2, y2, paint);
         }
 
-        private void drawPolygon(Canvas canvas, float cx, float cy, float r,
-                                 int sides, float rot) {
-            Path path = new Path();
-            for (int i = 0; i < sides; i++) {
-                double a = rot + i * 2.0 * Math.PI / sides;
-                float x = cx + (float) Math.cos(a) * r;
-                float y = cy + (float) Math.sin(a) * r;
-                if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+        private void motifCircle(Canvas canvas, float cx, float cy,
+                                 float r, int alpha) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(shapeThickness + 6f);
+            paint.setColor(Color.argb(alpha / 6, 110, 242, 214));
+            canvas.drawCircle(cx, cy, r, paint);
+            paint.setStrokeWidth(shapeThickness);
+            paint.setColor(Color.argb(alpha, 120, 242, 214));
+            canvas.drawCircle(cx, cy, r, paint);
+        }
+
+        private void drawMotif(Canvas canvas, Motif m, int type, int alpha,
+                               float scale, float progress, int w, int h) {
+            if (alpha <= 0) return;
+            int count = Math.max(1, shapeCount);
+            float ax = m.anchorX, ay = m.anchorY;
+            switch (type) {
+                case Motif.HORIZON: {
+                    motifLine(canvas, 0, ay, w, ay, alpha);
+                    for (int i = 1; i < count; i++) {
+                        double ang = (i % 2 == 0 ? -1 : 1) * (0.45 + 0.18 * i);
+                        float half = w * 0.38f * scale;
+                        float dx = (float) Math.cos(ang) * half;
+                        float dy = (float) Math.sin(ang) * half;
+                        motifLine(canvas, ax - dx, ay - dy, ax + dx, ay + dy, alpha);
+                    }
+                    break;
+                }
+                case Motif.LAMBDA: {
+                    float apexY = Math.max(h * 0.12f, ay - h * 0.28f);
+                    float spread = w * 0.32f * scale;
+                    if (count == 1) {
+                        motifLine(canvas, ax, apexY, ax - spread, h * 0.92f, alpha);
+                    } else {
+                        motifLine(canvas, ax, apexY, ax - spread, h * 0.92f, alpha);
+                        motifLine(canvas, ax, apexY, ax + spread, h * 0.92f, alpha);
+                        if (count >= 3) motifLine(canvas, 0, ay, w, ay, alpha);
+                        for (int i = 3; i < count; i++) {
+                            float bx = ax - spread + 2f * spread * (i - 2) / (count - 2);
+                            motifLine(canvas, ax, apexY, bx, h * 0.92f, alpha);
+                        }
+                    }
+                    break;
+                }
+                case Motif.MESH: {
+                    float topHalf = w * 0.25f * scale;
+                    float botHalf = w * 0.39f * scale;
+                    float topY = h * 0.16f, botY = h * 0.88f;
+                    float[] xs = {ax - topHalf, ax + topHalf, ax + botHalf, ax - botHalf};
+                    float[] ys = {topY, topY, botY, botY};
+                    int edges = Math.min(count, 4);
+                    for (int i = 0; i < edges; i++) {
+                        int j = (i + 1) % 4;
+                        motifLine(canvas, xs[i], ys[i], xs[j], ys[j], alpha);
+                    }
+                    if (count > 4) motifLine(canvas, xs[0], ys[0], xs[2], ys[2], alpha);
+                    if (count > 5) motifLine(canvas, xs[1], ys[1], xs[3], ys[3], alpha);
+                    if (count > 6) motifLine(canvas, ax, topY, ax, botY, alpha);
+                    if (count > 7) motifLine(canvas, 0, ay, w, ay, alpha);
+                    break;
+                }
+                case Motif.STRIPES: {
+                    float spacing = 64f * scale;
+                    for (int i = 0; i < count; i++) {
+                        float off = (i - (count - 1) / 2f) * spacing;
+                        float y1 = ay + off + 0.55f * ax;
+                        float y2 = ay + off - 0.55f * (w - ax);
+                        motifLine(canvas, 0, y1, w, y2, alpha);
+                    }
+                    break;
+                }
+                case Motif.FAN: {
+                    float len = w * 0.85f * scale;
+                    for (int i = 0; i < count; i++) {
+                        double ang = count == 1 ? Math.PI
+                                : Math.PI - 1.1 + 2.2 * i / (count - 1);
+                        motifLine(canvas, ax, ay,
+                                ax + (float) Math.cos(ang) * len,
+                                ay + (float) Math.sin(ang) * len, alpha);
+                    }
+                    break;
+                }
+                default: { // ARC
+                    float r = (h * 0.42f + progress * h * 0.55f) * scale;
+                    motifCircle(canvas, ax, ay, r, alpha);
+                    for (int i = 1; i < count; i++) {
+                        double ang = 0.5 + 0.45 * i;
+                        float dx = (float) Math.cos(ang) * r;
+                        float dy = (float) Math.sin(ang) * r;
+                        motifLine(canvas, ax - dx, ay - dy, ax + dx, ay + dy, alpha);
+                    }
+                    break;
+                }
             }
-            path.close();
-            canvas.drawPath(path, paint);
         }
     }
 
