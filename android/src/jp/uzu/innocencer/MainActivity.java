@@ -40,7 +40,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Innocencer v0.5.1 - native Android touch-panel instrument.
+ * Innocencer v0.5.2 - native Android touch-panel instrument.
  * No WebView / HTML: multi-touch panel, synth and MIDI recording are all native.
  */
 public class MainActivity extends Activity {
@@ -147,6 +147,7 @@ public class MainActivity extends Activity {
         panel.shapeThickness = prefs.getFloat("shapeThickness", 2.5f);
         panel.shapeCount = prefs.getInt("shapeCount", 3);
         panel.shapeDecayMs = prefs.getInt("shapeDecayMs2", 2400);
+        panel.shapeSpeedPct = prefs.getInt("shapeSpeedPct", 70);
     }
 
     private void saveSettings() {
@@ -155,6 +156,7 @@ public class MainActivity extends Activity {
                 .putFloat("shapeThickness", panel.shapeThickness)
                 .putInt("shapeCount", panel.shapeCount)
                 .putInt("shapeDecayMs2", panel.shapeDecayMs)
+                .putInt("shapeSpeedPct", panel.shapeSpeedPct)
                 .apply();
     }
 
@@ -205,6 +207,18 @@ public class MainActivity extends Activity {
                     }
                 });
 
+        // SPEED 10..200 % in 10% steps (slider 1..20): diffusion speed,
+        // independent of DECAY (fade/respawn lifetime)
+        addSettingSlider(layout, "SPEED (拡散速度)", 1, 20,
+                panel.shapeSpeedPct / 10, "0 %",
+                new SettingChange() {
+                    @Override public void onChange(int value) {
+                        panel.shapeSpeedPct = value * 10;
+                        saveSettings();
+                        panel.invalidate();
+                    }
+                });
+
         new AlertDialog.Builder(this)
                 .setTitle("SETTING")
                 .setView(layout)
@@ -215,6 +229,7 @@ public class MainActivity extends Activity {
                         panel.shapeThickness = 2.5f;
                         panel.shapeCount = 3;
                         panel.shapeDecayMs = 2400;
+                        panel.shapeSpeedPct = 70;
                         saveSettings();
                         panel.invalidate();
                     }
@@ -345,6 +360,7 @@ public class MainActivity extends Activity {
         float shapeThickness = 2.5f;
         int shapeCount = 3;
         int shapeDecayMs = 2400;
+        int shapeSpeedPct = 70;
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Random random = new Random();
@@ -561,7 +577,9 @@ public class MainActivity extends Activity {
             Iterator<Shape> it = shapes.iterator();
             while (it.hasNext()) {
                 Shape shape = it.next();
-                float progress = (now - shape.birth) / (float) shapeDecayMs;
+                float expandMs = 240000f / Math.max(10, shapeSpeedPct);
+                float lifeMs = Math.max(shapeDecayMs, expandMs);
+                float progress = (now - shape.birth) / lifeMs;
                 if (progress >= 1f) {
                     Pointer owner = pointers.get(shape.ownerId);
                     if (owner == null) { it.remove(); continue; }
@@ -576,10 +594,12 @@ public class MainActivity extends Activity {
                     progress = 0f;
                 }
                 if (progress < 0f) continue;
-                float eased = 1f - (float) Math.pow(1f - progress, 2);
+                float expandProgress = Math.min(1f,
+                        (now - shape.birth) / expandMs);
+                float eased = 1f - (float) Math.pow(1f - expandProgress, 2);
                 float r = 30f + (maxR - 30f) * eased;
                 int alpha = (int) (230 * Math.pow(1f - progress, 0.8));
-                float rot = shape.rot0 + shape.dir * progress * 1.2f;
+                float rot = shape.rot0 + shape.dir * expandProgress * 1.2f;
                 drawShape(canvas, shape, r, rot, alpha);
             }
 
