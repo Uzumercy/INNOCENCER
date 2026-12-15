@@ -40,7 +40,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Innocencer v0.5.0 - native Android touch-panel instrument.
+ * Innocencer v0.5.1 - native Android touch-panel instrument.
  * No WebView / HTML: multi-touch panel, synth and MIDI recording are all native.
  */
 public class MainActivity extends Activity {
@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
         panel.shapeSize = prefs.getFloat("shapeSize", 1.0f);
         panel.shapeThickness = prefs.getFloat("shapeThickness", 2.5f);
         panel.shapeCount = prefs.getInt("shapeCount", 3);
-        panel.shapeDecayMs = prefs.getInt("shapeDecayMs", 1000);
+        panel.shapeDecayMs = prefs.getInt("shapeDecayMs2", 2400);
     }
 
     private void saveSettings() {
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
                 .putFloat("shapeSize", panel.shapeSize)
                 .putFloat("shapeThickness", panel.shapeThickness)
                 .putInt("shapeCount", panel.shapeCount)
-                .putInt("shapeDecayMs", panel.shapeDecayMs)
+                .putInt("shapeDecayMs2", panel.shapeDecayMs)
                 .apply();
     }
 
@@ -194,8 +194,8 @@ public class MainActivity extends Activity {
                         panel.invalidate();
                     }
                 });
-        // DECAY 300..3000 ms in 100 ms steps (slider 3..30)
-        addSettingSlider(layout, "DECAY (広がって消える長さ)", 3, 30,
+        // DECAY 600..6000 ms in 100 ms steps (slider 6..60)
+        addSettingSlider(layout, "DECAY (広がって消える長さ)", 6, 60,
                 panel.shapeDecayMs / 100, "00 ms",
                 new SettingChange() {
                     @Override public void onChange(int value) {
@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
                         panel.shapeSize = 1.0f;
                         panel.shapeThickness = 2.5f;
                         panel.shapeCount = 3;
-                        panel.shapeDecayMs = 1000;
+                        panel.shapeDecayMs = 2400;
                         saveSettings();
                         panel.invalidate();
                     }
@@ -344,7 +344,7 @@ public class MainActivity extends Activity {
         float shapeSize = 1.0f;
         float shapeThickness = 2.5f;
         int shapeCount = 3;
-        int shapeDecayMs = 1000;
+        int shapeDecayMs = 2400;
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Random random = new Random();
@@ -576,7 +576,7 @@ public class MainActivity extends Activity {
                     progress = 0f;
                 }
                 if (progress < 0f) continue;
-                float eased = 1f - (float) Math.pow(1f - progress, 3);
+                float eased = 1f - (float) Math.pow(1f - progress, 2);
                 float r = 30f + (maxR - 30f) * eased;
                 int alpha = (int) (230 * Math.pow(1f - progress, 0.8));
                 float rot = shape.rot0 + shape.dir * progress * 1.2f;
