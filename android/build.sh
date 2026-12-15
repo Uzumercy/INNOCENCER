@@ -5,7 +5,7 @@ BT=~/android-sdk/build-tools/android-14
 AJ=~/android-sdk/platforms/android-34/android.jar
 export JAVA_HOME=~/jdk17
 export PATH="$JAVA_HOME/bin:$PATH"
-OUT=Innocencer_v0.4.0_Android.apk
+OUT=Innocencer_v0.5.0_Android.apk
 rm -rf classes dex app-unsigned.apk app-aligned.apk "$OUT" "$OUT.idsig"
 mkdir -p classes dex
 $JAVA_HOME/bin/javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d classes $(find src -name '*.java')
