@@ -40,7 +40,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Innocencer v0.3.0 - native Android touch-panel instrument.
+ * Innocencer v0.4.0 - native Android touch-panel instrument.
  * No WebView / HTML: multi-touch panel, synth and MIDI recording are all native.
  */
 public class MainActivity extends Activity {
@@ -580,17 +580,10 @@ public class MainActivity extends Activity {
                     age = 0;
                 }
                 float progress = Math.min(1f, age / (float) shapeDecayMs);
-                float scale = (0.82f + 0.28f * progress) * shapeSize;
-                float transition = m.prevType >= 0
-                        ? Math.min(1f, age / 280f) : 1f;
-                if (transition < 1f) {
-                    drawMotif(canvas, m, m.prevType,
-                            (int) (alpha * (1f - transition)), scale, progress, w, h);
-                    drawMotif(canvas, m, m.type,
-                            (int) (alpha * transition), scale, progress, w, h);
-                } else {
-                    drawMotif(canvas, m, m.type, alpha, scale, progress, w, h);
-                }
+                // Continuous motion (3DPV reference): the same lines persist
+                // and their endpoints slide along the panel, sweeping the
+                // angles. No crossfade between patterns.
+                drawMotif(canvas, m, alpha, progress, w, h);
             }
 
             // active pointers
@@ -637,89 +630,124 @@ public class MainActivity extends Activity {
             canvas.drawCircle(cx, cy, r, paint);
         }
 
-        private void drawMotif(Canvas canvas, Motif m, int type, int alpha,
-                               float scale, float progress, int w, int h) {
+        private void drawMotif(Canvas canvas, Motif m, int alpha,
+                               float progress, int w, int h) {
             if (alpha <= 0) return;
             int count = Math.max(1, shapeCount);
+            int fromType = m.prevType >= 0 ? m.prevType : m.type;
+            float[][] from = segmentsFor(fromType, m, count, w, h, 1f);
+            float[][] to = segmentsFor(m.type, m, count, w, h, progress);
+            float t = progress * progress * (3f - 2f * progress); // smoothstep
+            for (int i = 0; i < count; i++) {
+                float x1 = from[i][0] + (to[i][0] - from[i][0]) * t;
+                float y1 = from[i][1] + (to[i][1] - from[i][1]) * t;
+                float x2 = from[i][2] + (to[i][2] - from[i][2]) * t;
+                float y2 = from[i][3] + (to[i][3] - from[i][3]) * t;
+                motifLine(canvas, x1, y1, x2, y2, alpha);
+            }
+            // The large arc: expands beyond the panel while it is the
+            // current motif, growing in during the morph toward it.
+            if (m.type == Motif.ARC || fromType == Motif.ARC) {
+                float arcProgress = m.type == Motif.ARC ? progress : 1f;
+                float r = (h * 0.42f + arcProgress * h * 0.75f) * shapeSize;
+                int arcAlpha = alpha;
+                if (m.type == Motif.ARC && fromType != Motif.ARC) {
+                    arcAlpha = (int) (alpha * t);
+                } else if (fromType == Motif.ARC && m.type != Motif.ARC) {
+                    arcAlpha = (int) (alpha * (1f - t));
+                    r = (h * 1.17f + progress * h * 0.6f) * shapeSize;
+                }
+                if (arcAlpha > 0) {
+                    motifCircle(canvas, m.anchorX, m.anchorY, r, arcAlpha);
+                }
+            }
+        }
+
+        /** Segment endpoints for a motif keyframe. The same lines morph
+         *  between keyframes by sliding their endpoints. */
+        private float[][] segmentsFor(int type, Motif m, int count,
+                                      int w, int h, float progress) {
+            float[][] seg = new float[count][4];
             float ax = m.anchorX, ay = m.anchorY;
+            float scale = shapeSize;
             switch (type) {
                 case Motif.HORIZON: {
-                    motifLine(canvas, 0, ay, w, ay, alpha);
+                    seg[0] = new float[]{0, ay, w, ay};
                     for (int i = 1; i < count; i++) {
                         double ang = (i % 2 == 0 ? -1 : 1) * (0.45 + 0.18 * i);
-                        float half = w * 0.38f * scale;
+                        float half = w * 0.45f * scale;
                         float dx = (float) Math.cos(ang) * half;
                         float dy = (float) Math.sin(ang) * half;
-                        motifLine(canvas, ax - dx, ay - dy, ax + dx, ay + dy, alpha);
+                        seg[i] = new float[]{ax - dx, ay - dy, ax + dx, ay + dy};
                     }
                     break;
                 }
                 case Motif.LAMBDA: {
                     float apexY = Math.max(h * 0.12f, ay - h * 0.28f);
-                    float spread = w * 0.32f * scale;
+                    float spread = w * 0.34f * scale;
                     if (count == 1) {
-                        motifLine(canvas, ax, apexY, ax - spread, h * 0.92f, alpha);
+                        seg[0] = new float[]{ax, apexY, ax - spread, h};
                     } else {
-                        motifLine(canvas, ax, apexY, ax - spread, h * 0.92f, alpha);
-                        motifLine(canvas, ax, apexY, ax + spread, h * 0.92f, alpha);
-                        if (count >= 3) motifLine(canvas, 0, ay, w, ay, alpha);
+                        seg[0] = new float[]{ax, apexY, ax - spread, h};
+                        seg[1] = new float[]{ax, apexY, ax + spread, h};
+                        if (count >= 3) seg[2] = new float[]{0, ay, w, ay};
                         for (int i = 3; i < count; i++) {
                             float bx = ax - spread + 2f * spread * (i - 2) / (count - 2);
-                            motifLine(canvas, ax, apexY, bx, h * 0.92f, alpha);
+                            seg[i] = new float[]{ax, apexY, bx, h};
                         }
                     }
                     break;
                 }
                 case Motif.MESH: {
                     float topHalf = w * 0.25f * scale;
-                    float botHalf = w * 0.39f * scale;
-                    float topY = h * 0.16f, botY = h * 0.88f;
-                    float[] xs = {ax - topHalf, ax + topHalf, ax + botHalf, ax - botHalf};
-                    float[] ys = {topY, topY, botY, botY};
-                    int edges = Math.min(count, 4);
-                    for (int i = 0; i < edges; i++) {
-                        int j = (i + 1) % 4;
-                        motifLine(canvas, xs[i], ys[i], xs[j], ys[j], alpha);
-                    }
-                    if (count > 4) motifLine(canvas, xs[0], ys[0], xs[2], ys[2], alpha);
-                    if (count > 5) motifLine(canvas, xs[1], ys[1], xs[3], ys[3], alpha);
-                    if (count > 6) motifLine(canvas, ax, topY, ax, botY, alpha);
-                    if (count > 7) motifLine(canvas, 0, ay, w, ay, alpha);
+                    float botHalf = w * 0.41f * scale;
+                    float topY = h * 0.14f, botY = h * 0.92f;
+                    float[][] all = {
+                            {ax - topHalf, topY, ax + topHalf, topY},
+                            {ax + topHalf, topY, ax + botHalf, botY},
+                            {ax + botHalf, botY, ax - botHalf, botY},
+                            {ax - botHalf, botY, ax - topHalf, topY},
+                            {ax - topHalf, topY, ax + botHalf, botY},
+                            {ax + topHalf, topY, ax - botHalf, botY},
+                            {ax, topY, ax, botY},
+                            {0, ay, w, ay},
+                    };
+                    for (int i = 0; i < count; i++) seg[i] = all[i % all.length];
                     break;
                 }
                 case Motif.STRIPES: {
-                    float spacing = 64f * scale;
+                    float spacing = 70f * scale;
                     for (int i = 0; i < count; i++) {
                         float off = (i - (count - 1) / 2f) * spacing;
-                        float y1 = ay + off + 0.55f * ax;
-                        float y2 = ay + off - 0.55f * (w - ax);
-                        motifLine(canvas, 0, y1, w, y2, alpha);
+                        seg[i] = new float[]{
+                                ax + off + 0.55f * ay, 0,
+                                ax + off - 0.55f * (h - ay), h};
                     }
                     break;
                 }
                 case Motif.FAN: {
-                    float len = w * 0.85f * scale;
                     for (int i = 0; i < count; i++) {
                         double ang = count == 1 ? Math.PI
-                                : Math.PI - 1.1 + 2.2 * i / (count - 1);
-                        motifLine(canvas, ax, ay,
+                                : Math.PI - 1.15 + 2.3 * i / (count - 1);
+                        float len = w * 0.95f * scale;
+                        seg[i] = new float[]{ax, ay,
                                 ax + (float) Math.cos(ang) * len,
-                                ay + (float) Math.sin(ang) * len, alpha);
+                                ay + (float) Math.sin(ang) * len};
                     }
                     break;
                 }
-                default: { // ARC
-                    float r = (h * 0.42f + progress * h * 0.55f) * scale;
-                    motifCircle(canvas, ax, ay, r, alpha);
-                    for (int i = 1; i < count; i++) {
-                        double ang = 0.5 + 0.45 * i;
+                default: { // ARC chords, endpoints ride the expanding circle
+                    float r = (h * 0.42f + progress * h * 0.75f) * scale;
+                    for (int i = 0; i < count; i++) {
+                        double ang = 0.5 + 0.45 * i + progress * 0.6;
                         float dx = (float) Math.cos(ang) * r;
                         float dy = (float) Math.sin(ang) * r;
-                        motifLine(canvas, ax - dx, ay - dy, ax + dx, ay + dy, alpha);
+                        seg[i] = new float[]{ax - dx, ay - dy, ax + dx, ay + dy};
                     }
                     break;
                 }
             }
+            return seg;
         }
     }
 
