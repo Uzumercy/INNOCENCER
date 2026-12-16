@@ -599,7 +599,10 @@ public class MainActivity extends Activity {
                 float eased = 1f - (float) Math.pow(1f - expandProgress, 2);
                 float r = 30f + (maxR - 30f) * eased;
                 int alpha = (int) (230 * Math.pow(1f - progress, 0.8));
-                float rot = shape.rot0 + shape.dir * expandProgress * 1.2f;
+                // rotation follows elapsed time (not capped expansion),
+                // so the shape keeps rotating while it fades out
+                float rot = shape.rot0 + shape.dir
+                        * ((now - shape.birth) / expandMs) * 1.2f;
                 drawShape(canvas, shape, r, rot, alpha);
             }
 
